@@ -1,5 +1,5 @@
 Name:           dtkcore
-Version:        6.7.55
+Version:        6.7.56
 Release:        1%{?dist}
 Summary:        Deepin tool kit core modules
 License:        LGPLv3+
