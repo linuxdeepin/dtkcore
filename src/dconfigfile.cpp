@@ -99,22 +99,19 @@ inline static bool isPathInDirectory(const QString &path, const QString &dir)
     return cleanPath == cleanDir || cleanPath.startsWith(prefix);
 }
 
-// subpath must be a subdirectory of the dir.
-inline static bool subpathIsValid(const QString &subpath, const QDir &dir)
+// Resolve a subpath within its base directory, even when it does not exist yet.
+static QString subpathDirectory(const QString &subpath, const QDir &base)
 {
-    if (subpath.isEmpty())
-        return true;
+    if (!subpath.isEmpty() && !subpath.startsWith(QLatin1Char('/')))
+        return {};
 
-    if (!subpath.startsWith(QLatin1Char('/')))
-        return false;
-
-    const QDir subDir(dir.filePath(subpath.mid(1)));
-    return isPathInDirectory(subDir.absolutePath(), dir.absolutePath());
+    const QString path = QDir::cleanPath(base.absoluteFilePath(subpath.mid(1)));
+    return isPathInDirectory(path, base.absolutePath()) ? path : QString();
 }
 // name must be a valid filename.
 inline static bool isValidFilename(const QString& filename)
 {
-    static const QRegularExpression regex("^[\\w\\-\\.\\ ]+$");
+    static const QRegularExpression regex(R"(\A[\w. -]+\z)");
     QRegularExpressionMatch match = regex.match(filename);
     return match.hasMatch();
 }
@@ -127,53 +124,44 @@ inline static bool isValidAppId(const QString& appId)
     return match.hasMatch();
 }
 
-/*!
-@~english
-  \internal
-
-    @brief 按子目录查找机制查找配置文件
-
-    在 \a baseDir目录下,查找名称为 \a name的文件,
-    若存在 \a subpath,则从 \a subpath叶子目录逐级向上查找名称为 \a name的文件,
-    若不存在此文件,则返回无效路径.
- */
-inline QString getFile(const QString &baseDir, const QString &subpath, const QString &name,
-                       bool canFallbackUp = true) {
-    qCDebug(cfLog, "load json file from base dir:\"%s\", subpath = \"%s\", file name =\"%s\".",
-            qPrintable(baseDir), qPrintable(subpath), qPrintable(name));
-
-    const QDir base_dir(baseDir);
-    if (!subpathIsValid(subpath, base_dir)) {
-        qCDebug(cfLog, "subpath is invalid in the base dir:\"%s\", subpath:\"%s\".", qPrintable(baseDir), qPrintable(subpath));
-        return QString();
-    }
-    QDir target_dir = base_dir;
-
-    if (!subpath.isEmpty())
-        target_dir.cd(subpath.mid(1));
-
-    do {
-        qCDebug(cfLog, "load json file from: \"%s\"", qPrintable(target_dir.path()));
-
-        if (QFile::exists(target_dir.filePath(name))) {
-            return target_dir.filePath(name);
-        }
-
-        if (base_dir == target_dir)
-            break;
-    } while (canFallbackUp && target_dir.cdUp());
-
-    return QString();
-}
-
-inline QFile *loadFile(const QString &baseDir, const QString &subpath, const QString &name,
-                       bool canFallbackUp = true)
+static QString getFile(const QStringList &baseDirs, const QString &subpath, const QString &name,
+                       bool canFallbackUp)
 {
-    QString path = getFile(baseDir, subpath, name, canFallbackUp);
-    if (!path.isEmpty()) {
-        return new QFile(path);
+    struct SearchDirectory {
+        QDir base;
+        QString currentPath;
+    };
+    QList<SearchDirectory> dirs;
+    dirs.reserve(baseDirs.size());
+    for (auto it = baseDirs.rbegin(); it != baseDirs.rend(); ++it) {
+        const QDir base(QDir::cleanPath(*it));
+        const QString path = subpathDirectory(subpath, base);
+        if (!path.isEmpty())
+            dirs.append({base, path});
     }
-    return nullptr;
+
+    // Search all data directories at this depth before moving up to their parents.
+    bool firstLevel = true;
+    while (!dirs.isEmpty()) {
+        for (auto it = dirs.begin(); it != dirs.end();) {
+            const QString candidate = QDir(it->currentPath).filePath(name);
+            qCDebug(cfLog, "load json file from: \"%s\"", qPrintable(it->currentPath));
+            if (QFileInfo(candidate).isFile())
+                return it->base.filePath(it->base.relativeFilePath(candidate));
+
+            // Check for a missing root only after a miss that would otherwise walk up.
+            if (!canFallbackUp || it->currentPath == it->base.absolutePath()
+                || (firstLevel && !it->base.exists())) {
+                it = dirs.erase(it);
+            } else {
+                // cdUp() requires the parent to exist. Keep the same search depth across all roots.
+                it->currentPath = QFileInfo(it->currentPath).path();
+                ++it;
+            }
+        }
+        firstLevel = false;
+    }
+    return QString();
 }
 
 static JsonParseResult loadJsonFile(QIODevice *data)
@@ -346,15 +334,19 @@ QStringList DConfigMeta::genericMetaDirs(const QString &localPrefix)
     return paths;
 }
 
-QStringList DConfigMeta::applicationMetaDirs(const QString &localPrefix, const QString &appId)
+static QStringList metaDirsForApp(const QStringList &genericDirs, const QString &appId)
 {
     QStringList paths;
-    const auto &dataPaths = genericMetaDirs(localPrefix);
-    paths.reserve(dataPaths.size());
-    for (auto item : dataPaths) {
+    paths.reserve(genericDirs.size());
+    for (const auto &item : genericDirs) {
         paths << QString("%1/%2").arg(item, appId);
     }
     return paths;
+}
+
+QStringList DConfigMeta::applicationMetaDirs(const QString &localPrefix, const QString &appId)
+{
+    return metaDirsForApp(genericMetaDirs(localPrefix), appId);
 }
 
 Dtk::Core::DConfigCache::~DConfigCache() {}
@@ -808,41 +800,34 @@ public:
 
     QString metaPath(const QString &localPrefix, bool *useAppId) const override
     {
-        bool useAppIdForOverride = true;
-
-        QString path;
-        const QStringList &applicationMetas = applicationMetaDirs(localPrefix, configKey.appId);
-        for (auto iter = applicationMetas.rbegin(); iter != applicationMetas.rend(); iter++) {
-            path = getFile(*iter, configKey.subpath, configKey.fileName + FILE_SUFFIX);
-            if (!path.isEmpty())
-                break;
+        if (useAppId)
+            *useAppId = false;
+        if (!isValidAppId(configKey.appId)) {
+            qCWarning(cfLog, "AppId is invalid, appId=%s", qPrintable(configKey.appId));
+            return {};
+        }
+        if (!isValidFilename(configKey.fileName)) {
+            qCWarning(cfLog, "Name is invalid, filename=%s", qPrintable(configKey.fileName));
+            return {};
         }
 
-        if (path.isEmpty()) {
-            useAppIdForOverride = false;
-            const QStringList &genericnMetas = genericMetaDirs(localPrefix);
-            for (auto iter = genericnMetas.rbegin(); iter != genericnMetas.rend(); iter++) {
-                path = getFile(*iter, configKey.subpath, configKey.fileName + FILE_SUFFIX);
-                if (!path.isEmpty())
-                    break;
-            }
-        }
-        if (useAppId) {
-            *useAppId = useAppIdForOverride;
-        }
-        return path;
+        // For subpath /a/b/c, try these paths relative to each configs directory:
+        //   1-8:  <appId>/a/b/c, <appId>/a/b, <appId>/a, <appId>/
+        //   9-16: a/b/c,         a/b,         a,         ./
+        // At each level, try system first and Linglong second when DSG_DATA_DIRS
+        // lists them in that order. A missing leaf still allows parent matches.
+        const QStringList genericDirs = genericMetaDirs(localPrefix);
+        const QString name = configKey.fileName + FILE_SUFFIX;
+        const QString path = getFile(metaDirsForApp(genericDirs, configKey.appId), configKey.subpath, name, true);
+        if (!path.isEmpty() && useAppId)
+            *useAppId = true;
+        if (!path.isEmpty() || configKey.appId.isEmpty())
+            return path;
+        return getFile(genericDirs, configKey.subpath, name, true);
     }
 
     bool load(const QString &localPrefix) override
     {
-        if (!isValidAppId(configKey.appId)) {
-            qCWarning(cfLog, "AppId is invalid, appId=%s", qPrintable(configKey.appId));
-            return false;
-        }
-        if (!isValidFilename(configKey.fileName)) {
-            qCWarning(cfLog, "Name is invalid, filename=%s", qPrintable(configKey.fileName));
-            return false;
-        }
         bool useAppIdForOverride = true;
         QString path = metaPath(localPrefix, &useAppIdForOverride);
         if (path.isEmpty()) {
@@ -1028,17 +1013,18 @@ public:
             if (!base_dir.exists())
                 continue;
 
-            if (!subpathIsValid(configKey.subpath, base_dir))
+            const QString subpath = subpathDirectory(configKey.subpath, base_dir);
+            if (subpath.isEmpty())
                 continue;
 
-            QDir target_dir = base_dir;
+            QDir target_dir(subpath);
             target_dir.setFilter(filters);
             target_dir.setNameFilters(nameFilters);
 
             // Start at the deepest existing subdirectory before walking back up.
-            QString subpath = QDir::cleanPath(configKey.subpath);
-            while (subpath.size() > 1 && !target_dir.cd(subpath.mid(1)))
-                subpath.truncate(subpath.lastIndexOf(QLatin1Char('/')));
+            const QString basePath = base_dir.absolutePath();
+            while (target_dir.path() != basePath && !target_dir.exists())
+                target_dir.setPath(QFileInfo(target_dir.path()).path());
 
             do {
                 qCDebug(cfLog, "load override file from: \"%s\"", qPrintable(target_dir.path()));
@@ -1060,7 +1046,7 @@ public:
 
                 list = sublist + list;
 
-                if (base_dir.path() == target_dir.path())
+                if (basePath == target_dir.path())
                     break;
             } while (target_dir.cdUp());
         }
@@ -1344,18 +1330,15 @@ bool DConfigCacheImpl::load(const QString &localPrefix)
 {
     // cache 文件要严格匹配 subpath
     const QString &dir = getCacheDir(localPrefix);
-    if (dir.isEmpty()) {
+    if (dir.isEmpty())
         return true;
-    }
-    QScopedPointer<QFile> cache(loadFile(dir,
-                                         configKey.subpath,
-                                         configKey.fileName + FILE_SUFFIX,
-                                         false));
-    if (!cache) {
-        return true;
-    }
 
-    const JsonParseResult pr = loadJsonFile(cache.data());
+    const QString path = getFile({dir}, configKey.subpath, configKey.fileName + FILE_SUFFIX, false);
+    if (path.isEmpty())
+        return true;
+
+    QFile cache(path);
+    const JsonParseResult pr = loadJsonFile(&cache);
     const QJsonDocument &doc = pr.doc;
 
     if (doc.isObject()) {

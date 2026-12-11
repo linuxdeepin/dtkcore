@@ -330,6 +330,53 @@ TEST_F(ut_DConfigFile, fileOverride) {
     }
 }
 
+TEST_F(ut_DConfigFile, metaPathSearchesAllDataDirsAtEachSubpathLevel) {
+    const QStringList dataRoots{"/usr/share/dsg", "/var/lib/linglong/entries/share/dsg"};
+    EnvGuard dataDirs;
+    dataDirs.set("DSG_DATA_DIRS", QFile::encodeName(dataRoots.join(QDir::listSeparator())), false);
+
+    QStringList candidates;
+    for (const QString &scope : {QString("/") + APP_ID, QString()}) {
+        for (const QString &level : {QString("/a/b/c"), QString("/a/b"), QString("/a"), QString()}) {
+            for (const QString &root : dataRoots) {
+                candidates.append(QString("%1%2/configs%3%4/%5.json").arg(LocalPrefix, root, scope, level, FILE_NAME));
+            }
+        }
+    }
+
+    const QString systemAppRoot = candidates.at(6);
+    const QString linglongAppParent = candidates.at(3);
+    {
+        FileCopyGuard systemMeta(":/data/dconf-example.meta.json", systemAppRoot);
+        FileCopyGuard linglongMeta(":/data/dconf-example.meta.json", linglongAppParent);
+        DConfigFile config(APP_ID, FILE_NAME, "/a//b/./c/missing/..");
+        EXPECT_EQ(config.meta()->metaPath(LocalPrefix), linglongAppParent);
+    }
+
+    for (const QString &candidate : candidates) {
+        ASSERT_TRUE(QDir().mkpath(QFileInfo(candidate).path()));
+        ASSERT_TRUE(QFile::copy(":/data/dconf-example.meta.json", candidate));
+    }
+
+    DConfigFile missingLeaf(APP_ID, FILE_NAME, "/a/b/c/missing");
+    EXPECT_EQ(missingLeaf.meta()->metaPath(LocalPrefix), candidates.first());
+
+    DConfigFile config(APP_ID, FILE_NAME, "/a/b/c");
+    for (const QString &candidate : candidates) {
+        bool useAppId = false;
+        EXPECT_EQ(config.meta()->metaPath(LocalPrefix, &useAppId), candidate);
+        EXPECT_EQ(useAppId, candidate.contains(QString("/configs/") + APP_ID + '/'));
+        ASSERT_TRUE(QFile::remove(candidate));
+    }
+    EXPECT_TRUE(config.meta()->metaPath(LocalPrefix).isEmpty());
+
+    const QString systemLeaf = candidates.first();
+    const QString linglongLeaf = candidates.at(1);
+    ASSERT_TRUE(QDir().mkpath(systemLeaf));
+    FileCopyGuard linglongMeta(":/data/dconf-example.meta.json", linglongLeaf);
+    EXPECT_EQ(config.meta()->metaPath(LocalPrefix), linglongLeaf);
+}
+
 TEST_F(ut_DConfigFile, subpathsIncludesNestedOverrides) {
     const QString source = ":/data/dconf-example.override.json";
     FileCopyGuard meta(":/data/dconf-example.meta.json", QString("%1/%2.json").arg(noAppidMetaPath, FILE_NAME));
@@ -620,6 +667,17 @@ TEST_F(ut_DConfigFile, rejectsInvalidAppIds) {
                                 QString("org.foo/app"), QString("org.foo app"), QString("org.foo.app\n")}) {
         DConfigFile config(appId, FILE_NAME);
         EXPECT_FALSE(config.load(LocalPrefix)) << appId.toStdString();
+        EXPECT_TRUE(config.meta()->metaPath(LocalPrefix).isEmpty()) << appId.toStdString();
+    }
+}
+
+TEST_F(ut_DConfigFile, metaPathRejectsInvalidFilename) {
+    FileCopyGuard guard(":/data/dconf-example.meta.json", QString("%1/%2.json").arg(metaGlobalPath, FILE_NAME));
+    for (const QString &name : {QString("./") + FILE_NAME, QString(FILE_NAME) + '\n'}) {
+        DConfigFile config(APP_ID, name);
+        bool useAppId = true;
+        EXPECT_TRUE(config.meta()->metaPath(LocalPrefix, &useAppId).isEmpty());
+        EXPECT_FALSE(useAppId);
     }
 }
 
@@ -676,6 +734,30 @@ TEST_F(ut_DConfigFile, cacheLoadRejectsSiblingPrefixSubpath) {
         ASSERT_TRUE(cache->load(LocalPrefix));
         EXPECT_TRUE(cache->keyList().isEmpty());
     }
+}
+
+TEST_F(ut_DConfigFile, cacheLoadRequiresExactSubpath) {
+    const QString prefix = "/cache-user";
+    DConfigFile rootConfig(APP_ID, FILE_NAME);
+    QScopedPointer<DConfigCache> rootCache(rootConfig.createUserCache(uid));
+    rootCache->setCachePathPrefix(prefix);
+    ASSERT_TRUE(rootCache->setValue("key", "root", 0, uid, APP_ID));
+    ASSERT_TRUE(rootCache->save(LocalPrefix));
+
+    DConfigFile nestedConfig(APP_ID, FILE_NAME, "/a/b");
+    QScopedPointer<DConfigCache> nestedCache(nestedConfig.createUserCache(uid));
+    nestedCache->setCachePathPrefix(prefix);
+    ASSERT_TRUE(nestedCache->load(LocalPrefix));
+    EXPECT_TRUE(nestedCache->keyList().isEmpty());
+
+    ASSERT_TRUE(nestedCache->setValue("key", "nested", 0, uid, APP_ID));
+    ASSERT_TRUE(nestedCache->save(LocalPrefix));
+
+    DConfigFile normalizedConfig(APP_ID, FILE_NAME, "/a//b/./");
+    QScopedPointer<DConfigCache> normalizedCache(normalizedConfig.createUserCache(uid));
+    normalizedCache->setCachePathPrefix(prefix);
+    ASSERT_TRUE(normalizedCache->load(LocalPrefix));
+    EXPECT_EQ(normalizedCache->value("key"), QString("nested"));
 }
 
 TEST_F(ut_DConfigFile, cacheSaveAllowsValidAppIds) {
