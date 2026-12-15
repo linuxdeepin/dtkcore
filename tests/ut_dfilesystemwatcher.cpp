@@ -11,6 +11,7 @@
 #include <QTest>
 #include <QCoreApplication>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QFile>
 #include <unistd.h>
 #include <sys/inotify.h>

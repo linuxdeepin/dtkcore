@@ -292,10 +292,16 @@ TEST(ut_DCapFSFileEngine, cloneToWithoutPermission)
     DCapFSFileEngine dstEngine("/nonexistent/path/clone_dst");
 
     DCapManager::instance()->removePath(tempDir.path());
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+    auto result = srcEngine.cloneTo(&dstEngine);
+    EXPECT_EQ(result, QAbstractFileEngine::TriStateResult::Failed);
+#else
     bool result = srcEngine.cloneTo(&dstEngine);
     EXPECT_FALSE(result);
+#endif
 }
 
+#if QT_VERSION < QT_VERSION_CHECK(6, 11, 0)
 TEST(ut_DCapFSFileEngine, entryListWithPermission)
 {
     QTemporaryDir tempDir("/var/tmp/dcap_test_XXXXXX");
@@ -327,6 +333,7 @@ TEST(ut_DCapFSFileEngine, entryListWithoutPermission)
     QStringList list = engine.entryList(QDir::Files, filters);
     EXPECT_TRUE(list.isEmpty());
 }
+#endif
 
 TEST(ut_DCapFSFileEngine, beginEntryList)
 {

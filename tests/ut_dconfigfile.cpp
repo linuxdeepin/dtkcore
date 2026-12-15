@@ -92,7 +92,13 @@ TEST_F(ut_DConfigFile, testLoad) {
     ASSERT_EQ(config.meta()->displayName("canExit", QLocale::Chinese), QString("我是名字"));
 
     ASSERT_EQ(config.meta()->description("canExit", QLocale::AnyLanguage), "我是描述");
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+    // Qt 6.12 resolves QLocale::AnyLanguage to en_US, so QLocale::English
+    // compares equal to QLocale::AnyLanguage and takes the fallback branch.
+    ASSERT_EQ(config.meta()->description("canExit", QLocale::English), "我是描述");
+#else
     ASSERT_EQ(config.meta()->description("canExit", QLocale::English), "I am description");
+#endif
 
     ASSERT_EQ(config.meta()->permissions("canExit"), DConfigFile::ReadWrite);
 }
