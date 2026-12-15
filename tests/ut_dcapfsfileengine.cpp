@@ -292,8 +292,13 @@ TEST(ut_DCapFSFileEngine, cloneToWithoutPermission)
     DCapFSFileEngine dstEngine("/nonexistent/path/clone_dst");
 
     DCapManager::instance()->removePath(tempDir.path());
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+    auto result = srcEngine.cloneTo(&dstEngine);
+    EXPECT_EQ(result, QAbstractFileEngine::TriStateResult::Failed);
+#else
     bool result = srcEngine.cloneTo(&dstEngine);
     EXPECT_FALSE(result);
+#endif
 }
 
 TEST(ut_DCapFSFileEngine, entryListWithPermission)
@@ -310,7 +315,14 @@ TEST(ut_DCapFSFileEngine, entryListWithPermission)
     DCapFSFileEngine engine(dirPath);
     QStringList filters;
     filters << "*.txt";
+#if QT_VERSION >= QT_VERSION_CHECK(6, 11, 0)
+    QStringList list;
+    auto it = engine.beginEntryList(dirPath, QDirListing::IteratorFlags{QDirListing::IteratorFlag::FilesOnly}, filters);
+    while (it && it->advance())
+        list << it->currentFileName();
+#else
     QStringList list = engine.entryList(QDir::Files, filters);
+#endif
     EXPECT_FALSE(list.isEmpty());
 }
 
@@ -324,7 +336,14 @@ TEST(ut_DCapFSFileEngine, entryListWithoutPermission)
     DCapManager::instance()->removePath(tempDir.path());
     QStringList filters;
     filters << "*.txt";
+#if QT_VERSION >= QT_VERSION_CHECK(6, 11, 0)
+    QStringList list;
+    auto it = engine.beginEntryList(dirPath, QDirListing::IteratorFlags{QDirListing::IteratorFlag::FilesOnly}, filters);
+    while (it && it->advance())
+        list << it->currentFileName();
+#else
     QStringList list = engine.entryList(QDir::Files, filters);
+#endif
     EXPECT_TRUE(list.isEmpty());
 }
 

@@ -239,7 +239,10 @@ QAbstractFileEngine::IteratorUniquePtr DCapFSFileEngine::beginEntryList(const QS
 QAbstractFileEngine::Iterator *DCapFSFileEngine::beginEntryList(QDir::Filters filters, const QStringList &filterNames)
 #endif
 {
+    D_DC(DCapFSFileEngine);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    if (!d->canReadWrite(d->file))
+        return nullptr;
     auto ret = QFSFileEngine::beginEntryList(path, filters, filterNames);
 #else
     auto ret = QFSFileEngine::beginEntryList(filters, filterNames);
