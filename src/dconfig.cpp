@@ -207,8 +207,11 @@ public:
 #endif
         const QString &prefix = localPrefix();
 
-        if (!configFile->load(prefix) || !configCache->load(prefix))
+        if (!configFile->load(prefix) || !configCache->load(prefix)) {
+            configCache.reset();
+            configFile.reset();
             return false;
+        }
 
         // generic config doesn't need to fallback to generic configration.
         if (owner->appId == NoAppId)
@@ -265,6 +268,8 @@ public:
         if (v.isValid())
             return v;
         // fallback to default value of generic configuration.
+        if (!genericConfigFile)
+            return fallback;
         const QVariant &vg = genericConfigFile->value(key);
         return vg.isValid() ? vg : fallback;
     }
@@ -357,12 +362,16 @@ public:
 
     static bool isServiceRegistered()
     {
-        return QDBusConnection::systemBus().interface()->isServiceRegistered(DSG_CONFIG);
+        auto bus = QDBusConnection::systemBus().interface();
+        return bus && bus->isServiceRegistered(DSG_CONFIG);
     }
 
     static bool isServiceActivatable()
     {
-         const QDBusReply<QStringList> activatableNames = QDBusConnection::systemBus().interface()->
+         auto bus = QDBusConnection::systemBus().interface();
+         if (!bus)
+             return false;
+         const QDBusReply<QStringList> activatableNames = bus->
                  callWithArgumentList(QDBus::AutoDetect,
                  QLatin1String("ListActivatableNames"),
                  QList<QVariant>());

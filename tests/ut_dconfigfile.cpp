@@ -909,3 +909,75 @@ INSTANTIATE_TEST_SUITE_P(checkAppId, ut_DConfigFileCheckAppId,
                              std::tuple{QString("org/foo"), false},
                              std::tuple{QString("./org-foo"), false},
                              std::tuple{QString("../configs/org-foo"), false}));
+
+TEST_F(ut_DConfigFile, failedSaveRetainsPendingChanges)
+{
+    FileCopyGuard meta(":/data/dconf-example.meta.json", metaPath + "/" + FILE_NAME + ".json");
+    DConfigFile file(APP_ID, FILE_NAME);
+    file.globalCache()->setCachePathPrefix("/global");
+    ASSERT_TRUE(file.load(LocalPrefix));
+    QScopedPointer<DConfigCache> user(file.createUserCache(uid));
+    user->setCachePathPrefix("/user");
+    ASSERT_TRUE(file.setValue("key2", "user-change", "test", user.data()));
+    ASSERT_TRUE(file.setValue("key3", "global-change", "test"));
+
+    for (auto cache : {user.data(), file.globalCache()}) {
+        QFile blocker(QString(LocalPrefix) + (cache->isGlobal() ? "/global" : "/user"));
+        ASSERT_TRUE(blocker.open(QIODevice::WriteOnly));
+        blocker.close();
+        EXPECT_FALSE(cache->save(LocalPrefix));
+        ASSERT_TRUE(blocker.remove());
+        ASSERT_TRUE(cache->save(LocalPrefix, QJsonDocument::Compact, true));
+    }
+
+    DConfigFile loaded(APP_ID, FILE_NAME);
+    loaded.globalCache()->setCachePathPrefix("/global");
+    ASSERT_TRUE(loaded.load(LocalPrefix));
+    QScopedPointer<DConfigCache> restored(loaded.createUserCache(uid));
+    restored->setCachePathPrefix("/user");
+    ASSERT_TRUE(restored->load(LocalPrefix));
+    EXPECT_EQ(loaded.value("key2", restored.data()), QString("user-change"));
+    EXPECT_EQ(loaded.value("key3"), QString("global-change"));
+}
+
+TEST_F(ut_DConfigFile, copyPreservesPendingGlobalWriteAndNumericType)
+{
+    FileCopyGuard meta(":/data/dconf-example.meta.json", metaPath + "/" + FILE_NAME + ".json");
+    DConfigFile original(APP_ID, FILE_NAME);
+    original.globalCache()->setCachePathPrefix("/global");
+    ASSERT_TRUE(original.load(LocalPrefix));
+    ASSERT_TRUE(original.setValue("numberDouble", 2.0, "test"));
+    ASSERT_TRUE(original.setValue("number", 7, "test"));
+
+    DConfigFile candidate(original);
+    ASSERT_TRUE(candidate.meta()->load(LocalPrefix));
+    ASSERT_TRUE(candidate.save(LocalPrefix));
+    DConfigFile loaded(APP_ID, FILE_NAME);
+    loaded.globalCache()->setCachePathPrefix("/global");
+    ASSERT_TRUE(loaded.load(LocalPrefix));
+    EXPECT_EQ(loaded.value("numberDouble").userType(), int(QMetaType::Double));
+    EXPECT_EQ(loaded.value("numberDouble").toDouble(), 2.0);
+    EXPECT_EQ(loaded.value("number").userType(), int(QMetaType::LongLong));
+    EXPECT_EQ(loaded.value("number").toInt(), 7);
+}
+
+TEST_F(ut_DConfigFile, readOnlyDoesNotPopulateUserCache)
+{
+    FileCopyGuard meta(":/data/dconf-example.meta.json", metaPath + "/" + FILE_NAME + ".json");
+    DConfigFile file(APP_ID, FILE_NAME);
+    ASSERT_TRUE(file.load(LocalPrefix));
+    QScopedPointer<DConfigCache> user(file.createUserCache(uid));
+    EXPECT_FALSE(file.setValue("readonly", false, "test", user.data()));
+    EXPECT_FALSE(user->value("readonly").isValid());
+}
+
+TEST_F(ut_DConfigFile, invalidOverrideDoesNotHideLaterValidOverride)
+{
+    QFile meta(":/data/dconf-example.meta.json");
+    QBuffer invalid;
+    invalid.setData(R"({"magic":"bad","version":"1.0","contents":{}})");
+    QFile valid(":/data/dconf-example.override.json");
+    DConfigFile file(APP_ID, FILE_NAME);
+    ASSERT_TRUE(file.load(&meta, {&invalid, &valid}));
+    EXPECT_EQ(file.value("key3"), QString("override"));
+}
