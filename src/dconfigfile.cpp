@@ -8,6 +8,7 @@
 #include "filesystem/dstandardpaths.h"
 
 #include <QFile>
+#include <QSaveFile>
 #include <QJsonDocument>
 #include <QLoggingCategory>
 #include <QJsonObject>
@@ -903,20 +904,20 @@ public:
             if (doc.isObject()) {
                 const QJsonObject &root = doc.object();
                 if (!checkMagic(root, MAGIC_OVERRIDE)) {
-                    if (auto file = static_cast<QFile*>(override)) {
+                    if (auto file = qobject_cast<QFile*>(override)) {
                         qCWarning(cfLog, "The override magic does not match, file: \"%s\", error message: \"%s\"",
                                   qPrintable(file->fileName()), qPrintable(file->errorString()));
                     } else {
                         qCWarning(cfLog, "The override magic does not match");
                     }
-                    break; //TODO don't continue parse?
+                    continue;
                 }
                 if (!checkVersion(root, m_version)) {
                     qCWarning(cfLog, "The override version number does not match");
-                    break;
+                    continue;
                 }
 
-                if (auto file = static_cast<QFile*>(override)) {
+                if (auto file = qobject_cast<QFile*>(override)) {
                     qCDebug(cfLog, "The override will be applied, file: \"%s\"", qPrintable(file->fileName()));
                 }
 
@@ -1373,7 +1374,6 @@ bool DConfigCacheImpl::save(const QString &localPrefix, QJsonDocument::JsonForma
     if (!cacheChanged)
         return true;
 
-    cacheChanged = false;
     const QString &dir = getCacheDir(localPrefix);
     if (dir.isEmpty()) {
 #ifdef Q_OS_LINUX
@@ -1394,14 +1394,11 @@ bool DConfigCacheImpl::save(const QString &localPrefix, QJsonDocument::JsonForma
         return false;
     }
 
-    QFile cache(path);
-    if (!QFile::exists(QFileInfo(cache.fileName()).path())) {
-        QDir().mkpath(QFileInfo(cache.fileName()).path());
-    }
-
-    if (!cache.open(QIODevice::WriteOnly)) {
-        qCWarning(cfLog, "Falied on saveing data when open file: \"%s\", error message: \"%s\"",
-                  qPrintable(cache.fileName()), qPrintable(cache.errorString()));
+    // Never truncate the last good copy, even when a temporary file cannot
+    // be created. A failed attempt must leave the cache eligible for retry.
+    QSaveFile cache(path);
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()) || !cache.open(QIODevice::WriteOnly)) {
+        qCWarning(cfLog) << "Cannot create cache file" << path << cache.errorString();
         return false;
     }
 
@@ -1419,11 +1416,12 @@ bool DConfigCacheImpl::save(const QString &localPrefix, QJsonDocument::JsonForma
     doc.setObject(root);
     const QByteArray &json = doc.toJson(format);
 
-    bool status = cache.write(json) == json.size();
-    if (status && sync) {
-        cache.flush();
+    if (cache.write(json) != json.size() || (sync && !cache.flush()) || !cache.commit()) {
+        qCWarning(cfLog) << "Cannot commit cache file" << path << cache.errorString();
+        return false;
     }
-    return status;
+    cacheChanged = false;
+    return true;
 }
 
 class Q_DECL_HIDDEN DConfigFilePrivate : public DObjectPrivate {
@@ -1456,7 +1454,9 @@ public:
     bool setValue(const QString &key, const QVariant &value,
                   DConfigCache *userCache, const QString &appid)
     {
-        // 此处不要检查权限，在获取 value 时会检查
+        // A hidden write must not reappear when a read-only key becomes writable.
+        if (configMeta->permissions(key) == DConfigFile::ReadOnly)
+            return false;
         if (auto cache = getCache(key, userCache)) {
             if (!value.isValid()) {
                 cache->remove(key);
@@ -1523,6 +1523,11 @@ public:
             if (auto cache = getCache(key, userCache)) {
                 if (DConfigInfo::checkSerial(configMeta->serial(key), cache->serial(key))) {
                     const QVariant &tmp = cache->value(key);
+                    // JSON may encode 2.0 as 2. Only restore the type of keys
+                    // declared as doubles, leaving integer keys lossless.
+                    if (tmp.userType() == QMetaType::LongLong
+                            && configMeta->value(key).userType() == QMetaType::Double)
+                        return tmp.toDouble();
                     if (tmp.isValid())
                         return tmp;
                 }
@@ -1587,6 +1592,8 @@ DConfigFile::DConfigFile(const DConfigFile &other)
 {
     D_D(DConfigFile);
     auto cache = new DConfigCacheImpl(d->configKey, InvalidUID, true);
+    // A reload can replace the original file before its queued save runs.
+    cache->cacheChanged = other.d_func()->globalCache->cacheChanged;
     cache->values = other.d_func()->globalCache->values;
     cache->cachePrefix = other.d_func()->globalCache->cachePrefix;
     d->globalCache = cache;

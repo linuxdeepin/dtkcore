@@ -316,10 +316,7 @@ TEST_F(ut_DConfig, keyListForValidConfig) {
     EXPECT_FALSE(config.keyList().isEmpty());
 }
 
-// Moved to end of suite: valueWithFallback triggers SEGV (DConfigFile::d_func() returns null d_ptr)
-// on invalid config — known defect in src/dconfigfile.cpp:1542. Isolating at end ensures
-// preceding 5 test cases execute before the crash.
-TEST_F(ut_DConfig, DISABLED_valueWithFallback) {
+TEST_F(ut_DConfig, valueWithFallback) {
 
     FileCopyGuard guard(":/data/dconf-example.meta.json", metaFilePath);
     DConfig config(FILE_NAME);
