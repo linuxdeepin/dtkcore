@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2021 - 2022 UnionTech Software Technology Co., Ltd.
+// SPDX-FileCopyrightText: 2021 - 2026 UnionTech Software Technology Co., Ltd.
 //
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
@@ -156,7 +156,13 @@ void DDciFilePrivate::load(const QString &fileName)
         return;
     }
 
-    return load(file.readAll());
+    QByteArray data = file.readAll();
+    // readAll() 按增量策略分配，容量通常明显大于实际大小；rawData 会长期
+    // 持有该缓冲区（Node 中的文件数据是它的零拷贝切片），此处缓冲区无共享，
+    // squeeze 可原地收缩、零拷贝地回收容量冗余。
+    data.squeeze();
+
+    return load(data);
 }
 
 void DDciFilePrivate::load(const QByteArray &data)
